@@ -1,11 +1,12 @@
 /**
- * GOP OVI SERVAR CAST v5.1
- * Server Profesional de Streaming Audio (Compatibil Icecast2 / Shoutcast Source & HTTP Live Stream)
+ * GOP OVI SERVAR CAST v5.2
+ * Server Profesional de Streaming Audio (Compatibil Icecast2 / BUTT SOURCE & HTTP Live Stream)
  * Creat pentru DJ GOP Ovidiu Studio Profesional
  * 100% Autonom - Fara dependente externe (doar Node.js nativ)
  */
 
 const http = require('http');
+const net = require('net');
 const url = require('url');
 const fs = require('fs');
 const path = require('path');
@@ -67,7 +68,7 @@ function normalizeAudioQuality() {
 
 normalizeAudioQuality();
 
-let activeSource = null;
+let activeSourceSocket = null;
 let listeners = new Set();
 let currentSong = 'DJ GOP Ovidiu Studio - Live On Air';
 let contentType = 'audio/mpeg';
@@ -101,10 +102,31 @@ function appendBurst(chunk) {
   }
 }
 
-function checkBasicAuth(req, expectedPass) {
-  const auth = req.headers['authorization'];
-  if (!auth || !auth.startsWith('Basic ')) return false;
-  const decoded = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+function broadcastAudioChunk(chunk) {
+  if (!chunk || !chunk.length) return;
+  bytesReceived += chunk.length;
+  appendBurst(chunk);
+  for (const clientRes of listeners) {
+    if (!clientRes.writableEnded && !clientRes.destroyed) {
+      try {
+        const ok = clientRes.write(chunk);
+        bytesSent += chunk.length;
+        if (!ok && clientRes.socket && clientRes.socket.bufferSize > 1024 * 1024) {
+          listeners.delete(clientRes);
+          clientRes.end();
+        }
+      } catch (_) {
+        listeners.delete(clientRes);
+      }
+    } else {
+      listeners.delete(clientRes);
+    }
+  }
+}
+
+function checkBasicAuthHeader(authHeader, expectedPass) {
+  if (!authHeader || !authHeader.startsWith('Basic ')) return false;
+  const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString('utf8');
   const idx = decoded.indexOf(':');
   const pass = idx !== -1 ? decoded.slice(idx + 1) : decoded;
   return pass === expectedPass;
@@ -141,7 +163,7 @@ function resolveHtmlPath() {
 
 function getTrayStateLabel() {
   if (!serverListening) return 'OFFLINE';
-  if (activeSource) return `LIVE ON AIR (${listeners.size}/${config.maxListeners})`;
+  if (activeSourceSocket) return `LIVE ON AIR (${listeners.size}/${config.maxListeners})`;
   return `ONLINE - ASTEAPTA SURSA (${listeners.size}/${config.maxListeners})`;
 }
 
@@ -150,7 +172,7 @@ function writeTrayStatusFile() {
     const payload = {
       state: getTrayStateLabel(),
       online: serverListening,
-      live: !!activeSource,
+      live: !!activeSourceSocket,
       port: config.port,
       listeners: listeners.size,
       maxListeners: config.maxListeners,
@@ -315,7 +337,8 @@ setInterval(() => {
   writeTrayStatusFile();
 }, 1000);
 
-const server = http.createServer((req, res) => {
+// Server HTTP intern (pentru panoul web, API si ascultatorii GET /live)
+const httpServer = http.createServer((req, res) => {
   const parsed = url.parse(req.url, true);
   const pathname = parsed.pathname;
 
@@ -328,29 +351,25 @@ const server = http.createServer((req, res) => {
     return res.end();
   }
 
-  // 1. SURSA DE EMISIE (Recepție stabilă flux audio BUTT / Icecast / Shoutcast)
-  if ((req.method === 'SOURCE' || req.method === 'PUT' || req.method === 'POST') && pathname === config.mountpoint) {
-    if (!checkBasicAuth(req, config.sourcePassword)) {
+  // Fallback PUT/POST cu Transfer-Encoding chunked (Icecast 2.4+ non-legacy)
+  if ((req.method === 'PUT' || req.method === 'POST') && pathname === config.mountpoint) {
+    if (!checkBasicAuthHeader(req.headers['authorization'], config.sourcePassword)) {
       addLog(`Conexiune sursa respinsa (parola gresita) de la ${req.socket.remoteAddress}`);
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GOP OVI SERVAR CAST"' });
       return res.end('Parola sursa incorecta');
     }
 
-    if (activeSource && activeSource !== req) {
-      const prevSource = activeSource;
-      activeSource = null;
-      try { prevSource.destroy(); } catch (_) {}
+    if (activeSourceSocket && activeSourceSocket !== req.socket) {
+      try { activeSourceSocket.destroy(); } catch (_) {}
     }
 
+    activeSourceSocket = req.socket;
     req.setTimeout(0);
     res.setTimeout(0);
-    if (req.socket) {
-      req.socket.setTimeout(0);
-      req.socket.setKeepAlive(true, 10000);
-      req.socket.setNoDelay(true);
-    }
+    req.socket.setTimeout(0);
+    req.socket.setKeepAlive(true, 10000);
+    req.socket.setNoDelay(true);
 
-    activeSource = req;
     contentType = req.headers['content-type'] || 'audio/mpeg';
     if (contentType.includes('aac')) config.audioFormat = 'AAC';
     else if (contentType.includes('ogg')) config.audioFormat = 'OGG';
@@ -363,60 +382,26 @@ const server = http.createServer((req, res) => {
     normalizeAudioQuality();
     writeTrayStatusFile();
 
-    addLog(`SURSA LIVE CONECTATA pe ${config.mountpoint} [${config.audioFormat} | ${config.bitrate} kbps | ${config.sampleRate} Hz | ${config.channels === '1' ? 'Mono' : 'Stereo'}]`);
+    addLog(`SURSA LIVE CONECTATA (HTTP PUT) pe ${config.mountpoint} [${config.audioFormat} | ${config.bitrate} kbps | ${config.sampleRate} Hz | ${config.channels === '1' ? 'Mono' : 'Stereo'}]`);
 
-    // Răspuns Icecast SOURCE/1.0 menținut deschis pe durata stream-ului
-    res.writeHead(200, {
-      'Server': 'GOP OVI SERVAR CAST 5.1',
-      'Cache-Control': 'no-cache, no-store',
-      'Connection': 'keep-alive'
-    });
-    if (typeof res.flushHeaders === 'function') {
-      res.flushHeaders();
-    }
+    req.on('data', (chunk) => broadcastAudioChunk(chunk));
 
-    let cleanedUp = false;
-    const finishSourceSession = (reason) => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      if (activeSource === req) {
-        activeSource = null;
+    const finishPut = (reason) => {
+      if (activeSourceSocket === req.socket) {
+        activeSourceSocket = null;
         sourceBitrateDetected = null;
         writeTrayStatusFile();
         addLog(`Sursa audio s-a deconectat (${reason}).`);
       }
-      if (!res.writableEnded && !res.destroyed) {
-        try { res.end(); } catch (_) {}
+      if (!res.writableEnded) {
+        res.writeHead(200);
+        res.end('OK');
       }
     };
 
-    req.on('data', (chunk) => {
-      if (!chunk || !chunk.length) return;
-      bytesReceived += chunk.length;
-      appendBurst(chunk);
-      for (const clientRes of listeners) {
-        if (!clientRes.writableEnded && !clientRes.destroyed) {
-          try {
-            const ok = clientRes.write(chunk);
-            bytesSent += chunk.length;
-            if (!ok && clientRes.socket && clientRes.socket.bufferSize > 1024 * 1024) {
-              listeners.delete(clientRes);
-              clientRes.end();
-            }
-          } catch (_) {
-            listeners.delete(clientRes);
-          }
-        } else {
-          listeners.delete(clientRes);
-        }
-      }
-    });
-
-    req.on('end', () => finishSourceSession('stream incheiat'));
-    req.on('aborted', () => finishSourceSession('conexiune intrerupta de sursa'));
-    req.on('close', () => finishSourceSession('socket inchis'));
-    req.on('error', (err) => finishSourceSession(`eroare: ${err.message}`));
-    res.on('error', (err) => finishSourceSession(`eroare raspuns: ${err.message}`));
+    req.on('end', () => finishPut('stream incheiat'));
+    req.on('close', () => finishPut('socket inchis'));
+    req.on('error', (err) => finishPut(`eroare: ${err.message}`));
     return;
   }
 
@@ -431,7 +416,7 @@ const server = http.createServer((req, res) => {
       'Content-Type': contentType,
       'Cache-Control': 'no-cache, no-store',
       'Connection': 'close',
-      'Server': 'GOP OVI SERVAR CAST 5.1',
+      'Server': 'GOP OVI SERVAR CAST 5.2',
       'icy-name': config.serverName,
       'icy-genre': config.stationGenre,
       'icy-url': config.stationUrl,
@@ -477,7 +462,7 @@ const server = http.createServer((req, res) => {
       serverName: config.serverName,
       port: config.port,
       mountpoint: config.mountpoint,
-      sourceConnected: !!activeSource,
+      sourceConnected: !!activeSourceSocket,
       listenersCount: listeners.size,
       maxListeners: config.maxListeners,
       trayStatus: getTrayStateLabel(),
@@ -550,6 +535,107 @@ const server = http.createServer((req, res) => {
   res.end('404 - Resursa nu exista pe GOP OVI SERVAR CAST');
 });
 
+// Router TCP brut care intercepteaza cererile Icecast SOURCE inainte de parserul HTTP Node.js
+const server = net.createServer((socket) => {
+  socket.setTimeout(0);
+  socket.setKeepAlive(true, 10000);
+  socket.setNoDelay(true);
+
+  let headerBuffer = Buffer.alloc(0);
+
+  const onInitialData = (chunk) => {
+    headerBuffer = Buffer.concat([headerBuffer, chunk]);
+    const headerEnd = headerBuffer.indexOf('\r\n\r\n');
+
+    if (headerEnd === -1) {
+      if (headerBuffer.length > 16384) {
+        socket.destroy();
+      }
+      return;
+    }
+
+    socket.removeListener('data', onInitialData);
+
+    const rawHeaders = headerBuffer.slice(0, headerEnd).toString('utf8');
+    const leftoverAudio = headerBuffer.slice(headerEnd + 4);
+    const lines = rawHeaders.split('\r\n');
+    const requestLine = lines[0] || '';
+    const parts = requestLine.split(' ');
+    const method = (parts[0] || '').toUpperCase();
+    const reqPath = (parts[1] || '').split('?')[0];
+
+    // Daca este cerere Icecast SOURCE (folosita de BUTT), o gestionam direct pe socket TCP
+    if (method === 'SOURCE' && reqPath === config.mountpoint) {
+      const headers = {};
+      for (let i = 1; i < lines.length; i++) {
+        const sep = lines[i].indexOf(':');
+        if (sep !== -1) {
+          const key = lines[i].slice(0, sep).trim().toLowerCase();
+          const val = lines[i].slice(sep + 1).trim();
+          headers[key] = val;
+        }
+      }
+
+      if (!checkBasicAuthHeader(headers['authorization'], config.sourcePassword)) {
+        addLog(`Conexiune SOURCE respinsa (parola gresita) de la ${socket.remoteAddress}`);
+        socket.write('HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Basic realm="GOP OVI SERVAR CAST"\r\n\r\n');
+        return socket.end();
+      }
+
+      if (activeSourceSocket && activeSourceSocket !== socket) {
+        try { activeSourceSocket.destroy(); } catch (_) {}
+      }
+
+      activeSourceSocket = socket;
+      contentType = headers['content-type'] || 'audio/mpeg';
+      if (contentType.includes('aac')) config.audioFormat = 'AAC';
+      else if (contentType.includes('ogg')) config.audioFormat = 'OGG';
+      else if (contentType.includes('flac')) config.audioFormat = 'FLAC';
+      else config.audioFormat = 'MP3';
+
+      if (headers['ice-name']) config.serverName = headers['ice-name'];
+      if (headers['ice-genre']) config.stationGenre = headers['ice-genre'];
+      parseHeaderQuality(headers);
+      normalizeAudioQuality();
+      writeTrayStatusFile();
+
+      addLog(`SURSA LIVE CONECTATA pe ${config.mountpoint} [${config.audioFormat} | ${config.bitrate} kbps | ${config.sampleRate} Hz | ${config.channels === '1' ? 'Mono' : 'Stereo'}]`);
+
+      // Raspuns Icecast SOURCE/1.0 standard
+      socket.write('HTTP/1.0 200 OK\r\nServer: GOP OVI SERVAR CAST 5.2\r\n\r\n');
+
+      if (leftoverAudio.length > 0) {
+        broadcastAudioChunk(leftoverAudio);
+      }
+
+      let cleaned = false;
+      const finishTcpSource = (reason) => {
+        if (cleaned) return;
+        cleaned = true;
+        if (activeSourceSocket === socket) {
+          activeSourceSocket = null;
+          sourceBitrateDetected = null;
+          writeTrayStatusFile();
+          addLog(`Sursa audio s-a deconectat (${reason}).`);
+        }
+      };
+
+      socket.on('data', (audioChunk) => broadcastAudioChunk(audioChunk));
+      socket.on('end', () => finishTcpSource('stream incheiat de sursa'));
+      socket.on('close', () => finishTcpSource('conexiune inchisa'));
+      socket.on('error', (err) => finishTcpSource(`eroare: ${err.message}`));
+      return;
+    }
+
+    // Orice alta cerere (GET /live, browser, API, PUT) o trimitem catre serverul HTTP
+    httpServer.emit('connection', socket);
+    socket.emit('data', headerBuffer);
+  };
+
+  socket.on('data', onInitialData);
+  socket.on('error', () => {});
+});
+
 server.on('error', (err) => {
   serverListening = false;
   writeTrayStatusFile();
@@ -561,7 +647,7 @@ server.listen(config.port, '0.0.0.0', () => {
   writeTrayStatusFile();
   startWindowsTrayIcon();
   addLog(`================================================================`);
-  addLog(`  ${config.serverName} v5.1 PORNIT PE PORTUL ${config.port}`);
+  addLog(`  ${config.serverName} v5.2 PORNIT PE PORTUL ${config.port}`);
   addLog(`  Iconita System Tray langa ceas: ${config.showTrayIcon ? 'ACTIVA' : 'DEZACTIVATA'}`);
   addLog(`  Folder config: ${CONFIG_FILE}`);
   addLog(`  Limita Ascultatori: ${config.maxListeners} | Calitate: ${config.audioFormat} ${config.bitrate} kbps / ${config.sampleRate} Hz`);
