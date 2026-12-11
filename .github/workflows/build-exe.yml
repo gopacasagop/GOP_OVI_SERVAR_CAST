@@ -1,0 +1,32 @@
+name: Build GOP OVI SERVAR CAST EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main", "master" ]
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build Windows Executable (.exe)
+        shell: pwsh
+        run: |
+          npx --yes pkg GOP_OVI_SERVAR_CAST.js --targets node18-win-x64 --output GOP_OVI_SERVAR_CAST.exe
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item GOP_OVI_SERVAR_CAST.exe -Destination dist/
+          Copy-Item GOP_OVI_SERVAR_CAST.html -Destination dist/
+
+      - name: Upload Executable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GOP_OVI_SERVAR_CAST_Windows_EXE
+          path: dist/
