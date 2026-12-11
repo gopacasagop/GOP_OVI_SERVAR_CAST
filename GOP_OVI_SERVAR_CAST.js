@@ -1,9 +1,8 @@
 /**
- * GOP OVI SERVAR CAST v5.0
+ * GOP OVI SERVAR CAST v5.1
  * Server Profesional de Streaming Audio (Compatibil Icecast2 / Shoutcast Source & HTTP Live Stream)
  * Creat pentru DJ GOP Ovidiu Studio Profesional
  * 100% Autonom - Fara dependente externe (doar Node.js nativ)
- * Include iconita System Tray langa ceas pe Windows cu starea in timp real si meniu rapid.
  */
 
 const http = require('http');
@@ -94,6 +93,7 @@ function addLog(msg) {
 }
 
 function appendBurst(chunk) {
+  if (!chunk || !chunk.length) return;
   const maxBytes = config.lowLatencyBurstKb * 1024;
   burstBuffer = Buffer.concat([burstBuffer, chunk]);
   if (burstBuffer.length > maxBytes) {
@@ -328,7 +328,7 @@ const server = http.createServer((req, res) => {
     return res.end();
   }
 
-  // 1. SURSA DE EMISIE
+  // 1. SURSA DE EMISIE (Recepție stabilă flux audio BUTT / Icecast / Shoutcast)
   if ((req.method === 'SOURCE' || req.method === 'PUT' || req.method === 'POST') && pathname === config.mountpoint) {
     if (!checkBasicAuth(req, config.sourcePassword)) {
       addLog(`Conexiune sursa respinsa (parola gresita) de la ${req.socket.remoteAddress}`);
@@ -336,9 +336,18 @@ const server = http.createServer((req, res) => {
       return res.end('Parola sursa incorecta');
     }
 
-    if (activeSource) {
-      addLog('O sursa veche a fost inlocuita de o noua conexiune LIVE.');
-      try { activeSource.destroy(); } catch (_) {}
+    if (activeSource && activeSource !== req) {
+      const prevSource = activeSource;
+      activeSource = null;
+      try { prevSource.destroy(); } catch (_) {}
+    }
+
+    req.setTimeout(0);
+    res.setTimeout(0);
+    if (req.socket) {
+      req.socket.setTimeout(0);
+      req.socket.setKeepAlive(true, 10000);
+      req.socket.setNoDelay(true);
     }
 
     activeSource = req;
@@ -356,20 +365,46 @@ const server = http.createServer((req, res) => {
 
     addLog(`SURSA LIVE CONECTATA pe ${config.mountpoint} [${config.audioFormat} | ${config.bitrate} kbps | ${config.sampleRate} Hz | ${config.channels === '1' ? 'Mono' : 'Stereo'}]`);
 
-    if (req.method === 'SOURCE') {
-      res.writeHead(200, { 'Server': 'GOP OVI SERVAR CAST 5.0' });
+    // Răspuns Icecast SOURCE/1.0 menținut deschis pe durata stream-ului
+    res.writeHead(200, {
+      'Server': 'GOP OVI SERVAR CAST 5.1',
+      'Cache-Control': 'no-cache, no-store',
+      'Connection': 'keep-alive'
+    });
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
     }
 
+    let cleanedUp = false;
+    const finishSourceSession = (reason) => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (activeSource === req) {
+        activeSource = null;
+        sourceBitrateDetected = null;
+        writeTrayStatusFile();
+        addLog(`Sursa audio s-a deconectat (${reason}).`);
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        try { res.end(); } catch (_) {}
+      }
+    };
+
     req.on('data', (chunk) => {
+      if (!chunk || !chunk.length) return;
       bytesReceived += chunk.length;
       appendBurst(chunk);
       for (const clientRes of listeners) {
         if (!clientRes.writableEnded && !clientRes.destroyed) {
-          const ok = clientRes.write(chunk);
-          bytesSent += chunk.length;
-          if (!ok && clientRes.socket && clientRes.socket.bufferSize > 1024 * 1024) {
+          try {
+            const ok = clientRes.write(chunk);
+            bytesSent += chunk.length;
+            if (!ok && clientRes.socket && clientRes.socket.bufferSize > 1024 * 1024) {
+              listeners.delete(clientRes);
+              clientRes.end();
+            }
+          } catch (_) {
             listeners.delete(clientRes);
-            try { clientRes.end(); } catch (_) {}
           }
         } else {
           listeners.delete(clientRes);
@@ -377,23 +412,11 @@ const server = http.createServer((req, res) => {
       }
     });
 
-    req.on('end', () => {
-      if (activeSource === req) activeSource = null;
-      sourceBitrateDetected = null;
-      writeTrayStatusFile();
-      addLog('Sursa audio s-a deconectat.');
-      if (!res.writableEnded) {
-        res.writeHead(200);
-        res.end('Stream incheiat');
-      }
-    });
-
-    req.on('error', (err) => {
-      if (activeSource === req) activeSource = null;
-      sourceBitrateDetected = null;
-      writeTrayStatusFile();
-      addLog(`Eroare sursa: ${err.message}`);
-    });
+    req.on('end', () => finishSourceSession('stream incheiat'));
+    req.on('aborted', () => finishSourceSession('conexiune intrerupta de sursa'));
+    req.on('close', () => finishSourceSession('socket inchis'));
+    req.on('error', (err) => finishSourceSession(`eroare: ${err.message}`));
+    res.on('error', (err) => finishSourceSession(`eroare raspuns: ${err.message}`));
     return;
   }
 
@@ -408,7 +431,7 @@ const server = http.createServer((req, res) => {
       'Content-Type': contentType,
       'Cache-Control': 'no-cache, no-store',
       'Connection': 'close',
-      'Server': 'GOP OVI SERVAR CAST 5.0',
+      'Server': 'GOP OVI SERVAR CAST 5.1',
       'icy-name': config.serverName,
       'icy-genre': config.stationGenre,
       'icy-url': config.stationUrl,
@@ -538,7 +561,7 @@ server.listen(config.port, '0.0.0.0', () => {
   writeTrayStatusFile();
   startWindowsTrayIcon();
   addLog(`================================================================`);
-  addLog(`  ${config.serverName} v5.0 PORNIT PE PORTUL ${config.port}`);
+  addLog(`  ${config.serverName} v5.1 PORNIT PE PORTUL ${config.port}`);
   addLog(`  Iconita System Tray langa ceas: ${config.showTrayIcon ? 'ACTIVA' : 'DEZACTIVATA'}`);
   addLog(`  Folder config: ${CONFIG_FILE}`);
   addLog(`  Limita Ascultatori: ${config.maxListeners} | Calitate: ${config.audioFormat} ${config.bitrate} kbps / ${config.sampleRate} Hz`);
