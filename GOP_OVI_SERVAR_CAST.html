@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GOP OVI SERVAR CAST — Server Radio Propriu & Panou Control</title>
+  <style>
+    :root {
+      --bg: #060a14;
+      --panel: #101729;
+      --inset: #080d1a;
+      --border: #1e293b;
+      --cyan: #22d3ee;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      border-color: rgba(34, 211, 238, 0.4);
+    }
+    .badge {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      background: rgba(52, 211, 153, 0.16); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.4);
+    }
+    .badge.off { background: rgba(251, 113, 133, 0.16); color: var(--rose); border-color: rgba(251, 113, 133, 0.4); }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .stat {
+      background: var(--inset); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .stat-val { font-size: 21px; font-weight: 800; color: var(--cyan); margin-top: 4px; font-family: Consolas, monospace; }
+    .stat-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      background: var(--inset); border: 1px solid #334155; color: var(--text); font-size: 13px;
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .btn {
+      padding: 9px 14px; border-radius: 8px; border: 1px solid var(--cyan);
+      background: rgba(34, 211, 238, 0.18); color: #cffafe; font-weight: 700; cursor: pointer; font-size: 13px;
+    }
+    .btn:hover { background: rgba(34, 211, 238, 0.3); }
+    .btn-emerald { border-color: var(--emerald); background: rgba(52, 211, 153, 0.18); color: #d1fae5; }
+    .log-box {
+      background: #020617; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px; height: 210px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12px; color: #a5f3fc;
+    }
+    audio { width: 100%; margin-top: 8px; }
+    code { background: #020617; padding: 2px 6px; border-radius: 4px; color: var(--amber); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card header">
+      <div>
+        <h1 style="margin:0;font-size:20px;color:#cffafe;">📡 GOP OVI SERVAR CAST — Server Propriu Radio Online</h1>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">100% Autonom • Până la 500 ascultători simultani • Iconiță stare lângă ceas • Control calitate audio</div>
+      </div>
+      <span id="srv-status-badge" class="badge off">● VERIFICARE SERVER...</span>
+    </div>
+
+    <div class="grid-4">
+      <div class="stat">
+        <div class="stat-label">Ascultători Online (Max 500)</div>
+        <div class="stat-val" id="st-listeners">0 / 500</div>
+        <div class="stat-sub" id="st-bw-est">Lățime bandă estimată: 0.00 Mbps</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Stare Sursă Emisie</div>
+        <div class="stat-val" id="st-source" style="font-size:16px;color:var(--amber);">AȘTEAPTĂ CONEXIUNE</div>
+        <div class="stat-sub" id="st-rate-live">Intrare: 0.0 kbps | Ieșire: 0.00 Mbps</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Calitate Sunet Activă</div>
+        <div class="stat-val" id="st-quality" style="font-size:16px;color:var(--emerald);">MP3 • 192 kbps • 44.1 kHz</div>
+        <div class="stat-sub" id="st-channels-sub">Canale: Stereo (2) • Buffer: 64 KB</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">Timp Funcționare (Uptime)</div>
+        <div class="stat-val" id="st-uptime" style="font-size:18px;color:var(--cyan);">00:00:00</div>
+        <div class="stat-sub" id="st-traffic">Trimis: 0.0 MB | Primit: 0.0 MB</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--cyan);">⚙️ Configurare Server & Limite Ascultători</h3>
+        <div class="row">
+          <div>
+            <label>Nume Post Radio</label>
+            <input id="cfg-name" value="GOP OVI SERVAR CAST" />
+          </div>
+          <div>
+            <label>Port TCP (Deschis în Router)</label>
+            <input id="cfg-port" type="number" value="8000" />
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label>Mountpoint Stream</label>
+            <input id="cfg-mount" value="/live" />
+          </div>
+          <div>
+            <label>Limită Ascultători (1 – 500)</label>
+            <input id="cfg-max" type="number" min="1" max="500" value="500" />
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label>Parolă Sursă (Encoder)</label>
+            <input id="cfg-src-pass" value="gopovi2026" />
+          </div>
+          <div>
+            <label>Parolă Admin</label>
+            <input id="cfg-adm-pass" value="admin2026" />
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label>Iconiță Stare Lângă Ceas (Windows Tray)</label>
+            <select id="cfg-tray">
+              <option value="true" selected>Activă (Arată starea în timp real)</option>
+              <option value="false">Dezactivată</option>
+            </select>
+          </div>
+          <div>
+            <label>Stare Curentă Tray</label>
+            <input id="cfg-tray-state" value="ONLINE" readonly />
+          </div>
+        </div>
+
+        <h3 style="margin:14px 0 8px;color:var(--emerald);">🎚️ Calitate Sunet & Parametri Audio Stream</h3>
+        <div class="row-3">
+          <div>
+            <label>Format / Codec Audio</label>
+            <select id="cfg-format">
+              <option value="MP3" selected>MP3 (audio/mpeg)</option>
+              <option value="AAC">AAC+ (audio/aacp)</option>
+              <option value="OGG">OGG Vorbis (audio/ogg)</option>
+              <option value="OPUS">OPUS (audio/opus)</option>
+              <option value="FLAC">FLAC Lossless (audio/flac)</option>
+            </select>
+          </div>
+          <div>
+            <label>Bitrate Țintă (kbps)</label>
+            <select id="cfg-bitrate">
+              <option value="96">96 kbps (Mobil / Economie)</option>
+              <option value="128">128 kbps (Standard Radio)</option>
+              <option value="192" selected>192 kbps (Calitate Superioară)</option>
+              <option value="256">256 kbps (HD Broadcast)</option>
+              <option value="320">320 kbps (Studio Maxim MP3)</option>
+            </select>
+          </div>
+          <div>
+            <label>Sample Rate (Hz)</label>
+            <select id="cfg-samplerate">
+              <option value="44100" selected>44100 Hz (CD Standard)</option>
+              <option value="48000">48000 Hz (Studio Audio)</option>
+              <option value="32000">32000 Hz</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label>Canale Audio</label>
+            <select id="cfg-channels">
+              <option value="2" selected>Stereo (2 canale)</option>
+              <option value="1">Mono (1 canal)</option>
+            </select>
+          </div>
+          <div>
+            <label>Pre-Buffer Pornire Rapidă (KB)</label>
+            <select id="cfg-burst">
+              <option value="32">32 KB (Latență foarte mică)</option>
+              <option value="64" selected>64 KB (Echilibrat)</option>
+              <option value="128">128 KB (Stabilitate rețea)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <button class="btn btn-emerald" onclick="saveServerConfig()">💾 Salvează Configurația & Calitatea</button>
+          <button class="btn" onclick="refreshStatus()">🔄 Actualizează Stare</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;color:var(--emerald);">🎧 Player Public & Link-uri Ascultare</h3>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">
+          Piesa curentă (Now Playing): <strong id="st-song" style="color:#fde68a;">DJ GOP Ovidiu Studio - Live On Air</strong>
+        </div>
+        <div style="font-size:12px;margin-bottom:6px;">
+          Link Ascultare Locală: <code id="local-stream-url">http://localhost:8000/live</code>
+        </div>
+        <div style="font-size:12px;margin-bottom:8px;">
+          Link Ascultare Internet: <code id="internet-stream-url">http://IP-UL-TAU-PUBLIC:8000/live</code>
+        </div>
+        <audio id="live-player" controls preload="none" src="http://localhost:8000/live"></audio>
+        <div style="margin-top:10px;display:flex;gap:8px;">
+          <input id="manual-song-input" placeholder="Actualizează manual titlul piesei..." />
+          <button class="btn" onclick="updateSongTitle()">Trimite Titlu</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;color:var(--amber);">📜 Jurnal Activitate Server (Live Logs)</h3>
+      <div id="log-box" class="log-box">Se așteaptă pornirea serverului local GOP OVI SERVAR CAST...</div>
+    </div>
+  </div>
+
+  <script>
+    function fmtDuration(sec) {
+      const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    }
+
+    async function refreshStatus() {
+      const badge = document.getElementById('srv-status-badge');
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('Offline');
+        const data = await res.json();
+        badge.textContent = `● ONLINE (PORT ${data.port})`;
+        badge.classList.remove('off');
+
+        if (data.trayStatus) {
+          document.getElementById('cfg-tray-state').value = data.trayStatus;
+        }
+
+        document.getElementById('st-listeners').textContent = `${data.listenersCount} / ${data.maxListeners}`;
+        const aq = data.audioQuality || {};
+        document.getElementById('st-bw-est').textContent = `Lățime bandă estimată: ${aq.estBandwidthMbps ?? 0} Mbps`;
+
+        const srcEl = document.getElementById('st-source');
+        srcEl.textContent = data.sourceConnected ? '🔴 LIVE ON AIR' : '🟡 AȘTEAPTĂ CONEXIUNE';
+        srcEl.style.color = data.sourceConnected ? '#34d399' : '#fbbf24';
+        document.getElementById('st-rate-live').textContent =
+          `Intrare: ${aq.incomingKbps ?? 0} kbps | Ieșire: ${aq.outgoingMbps ?? 0} Mbps`;
+
+        const khz = ((Number(aq.sampleRate || 44100)) / 1000).toFixed(1);
+        document.getElementById('st-quality').textContent =
+          `${aq.audioFormat || 'MP3'} • ${aq.bitrate || '192'} kbps • ${khz} kHz`;
+        const chText = String(aq.channels) === '1' ? 'Mono (1)' : 'Stereo (2)';
+        document.getElementById('st-channels-sub').textContent =
+          `Canale: ${chText} • Buffer: ${aq.lowLatencyBurstKb || 64} KB`;
+
+        document.getElementById('st-uptime').textContent = fmtDuration(data.uptimeSec || 0);
+        document.getElementById('st-traffic').textContent =
+          `Trimis: ${(data.bytesSent / 1048576).toFixed(2)} MB | Primit: ${(data.bytesReceived / 1048576).toFixed(2)} MB`;
+        document.getElementById('st-song').textContent = data.currentSong || '-';
+
+        const mount = data.mountpoint || '/live';
+        document.getElementById('local-stream-url').textContent = `${location.origin}${mount}`;
+        const hostName = location.hostname && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1'
+          ? location.hostname
+          : 'IP-UL-TAU-PUBLIC';
+        document.getElementById('internet-stream-url').textContent = `http://${hostName}:${data.port}${mount}`;
+
+        if (Array.isArray(data.logs)) {
+          document.getElementById('log-box').innerHTML = data.logs.map(l => `<div>${l}</div>`).join('');
+        }
+      } catch (e) {
+        badge.textContent = '● OFFLINE (Pornește GOP_OVI_SERVAR_CAST.bat / .exe)';
+        badge.classList.add('off');
+      }
+    }
+
+    async function saveServerConfig() {
+      const payload = {
+        serverName: document.getElementById('cfg-name').value.trim(),
+        port: Number(document.getElementById('cfg-port').value) || 8000,
+        mountpoint: document.getElementById('cfg-mount').value.trim() || '/live',
+        maxListeners: Math.min(500, Math.max(1, Number(document.getElementById('cfg-max').value) || 500)),
+        sourcePassword: document.getElementById('cfg-src-pass').value,
+        adminPassword: document.getElementById('cfg-adm-pass').value,
+        showTrayIcon: document.getElementById('cfg-tray').value === 'true',
+        audioFormat: document.getElementById('cfg-format').value,
+        bitrate: document.getElementById('cfg-bitrate').value,
+        sampleRate: document.getElementById('cfg-samplerate').value,
+        channels: document.getElementById('cfg-channels').value,
+        lowLatencyBurstKb: Number(document.getElementById('cfg-burst').value) || 64
+      };
+      try {
+        const res = await fetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          alert('Configurația și calitatea sunetului au fost salvate! Dacă ai schimbat portul, repornește executabilul.');
+          refreshStatus();
+        }
+      } catch (e) {
+        alert('Serverul nu este pornit local. Rulează mai întâi executabilul GOP OVI SERVAR CAST.');
+      }
+    }
+
+    async function updateSongTitle() {
+      const val = document.getElementById('manual-song-input').value.trim();
+      if (!val) return;
+      await fetch(`/api/metadata?song=${encodeURIComponent(val)}`).catch(() => {});
+      document.getElementById('manual-song-input').value = '';
+      refreshStatus();
+    }
+
+    setInterval(refreshStatus, 2000);
+    refreshStatus();
+  </script>
+</body>
+</html>
